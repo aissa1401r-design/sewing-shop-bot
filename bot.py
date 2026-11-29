@@ -507,6 +507,7 @@ async def confirm_order(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 "customer_address": order.get('address'),
                 "customer_username": query.from_user.username or "لا يوجد",
                 "customer_id": query.from_user.id,
+                "total_price": int(product_price.replace(" دج", "")) if isinstance(product_price, str) and "دج" in product_price else 0 # ✅ إضافة الإجمالي
             }
             
             saved_order = save_order(order_data)

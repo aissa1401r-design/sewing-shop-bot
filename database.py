@@ -188,19 +188,17 @@ def save_order_with_items(customer_info, cart_items, total_price):
         return None
 
 def get_sales_statistics():
-    """حساب إحصائيات المبيعات والأرباح"""
+    """حساب إحصائيات المبيعات والأرباح (نسخة مرنة)"""
     try:
-        # 1. جلب جميع الطلبات
+        # 1. جلب جميع الطلبات وعناصرها والمنتجات
         orders = supabase.table("orders").select("*").execute().data
+        order_items = supabase.table("order_items").select("*").execute().data
+        products = supabase.table("products").select("id, cost_price").execute().data
+        
         if not orders:
             return None
             
-        # 2. جلب جميع عناصر الطلبات
-        order_items = supabase.table("order_items").select("*").execute().data
-        
-        # 3. جلب المنتجات لمعرفة سعر التكلفة
-        products = supabase.table("products").select("id, cost_price").execute().data
-        # تحويل سعر التكلفة إلى float لتجنب أخطاء النوع
+        # تحويل سعر التكلفة إلى float
         cost_dict = {p['id']: float(p.get('cost_price') or 0) for p in products}
         
         total_revenue = 0.0
@@ -209,34 +207,36 @@ def get_sales_statistics():
         completed_orders = sum(1 for o in orders if o.get('status') in ['مكتمل', 'مدفوع'])        
         product_sales = {}
         
-        for item in order_items:
-            order_id = item['order_id']
-            parent_order = next((o for o in orders if o['id'] == order_id), None)
-            
-            # ✅ الإصلاح: تجاهل الطلب إذا لم يكن موجوداً أو لم يكن مدفوعاً
-            if not parent_order or parent_order.get('status') != 'مدفوع':
+        for order in orders:
+            # نعتبر الطلب مكتملاً إذا كانت حالته مدفوع أو مكتمل
+            if order.get('status') not in ['مدفوع', 'مكتمل']:
                 continue
                 
-            price = float(item.get('price') or 0)
-            qty = int(item.get('quantity') or 1)
-            product_id = item.get('product_id')
+            # 1. حساب الإيرادات (من total_price أو من order_items)
+            order_revenue = float(order.get('total_price') or 0)
+            if order_revenue == 0:
+                # إذا كان total_price فارغاً، نجمعه من order_items
+                items = [i for i in order_items if i['order_id'] == order['id']]
+                order_revenue = sum(float(i.get('price') or 0) * int(i.get('quantity') or 1) for i in items)
+            total_revenue += order_revenue
             
-            # حساب الإيرادات
-            total_revenue += (price * qty)
-            
-            # حساب التكلفة (إذا كان المنتج موجوداً في جدول المنتجات)
-            if product_id and product_id in cost_dict:
-                total_cost += (cost_dict[product_id] * qty)
-            
-            # تجميع مبيعات كل منتج
-            p_name = item.get('product_name', 'غير معروف')
-            if p_name not in product_sales:
-                product_sales[p_name] = 0
-            product_sales[p_name] += qty
+            # 2. حساب التكلفة
+            items = [i for i in order_items if i['order_id'] == order['id']]
+            for item in items:
+                qty = int(item.get('quantity') or 1)
+                product_id = item.get('product_id')
+                p_name = item.get('product_name', 'غير معروف')
+                
+                # إضافة التكلفة
+                if product_id and product_id in cost_dict:
+                    total_cost += (cost_dict[product_id] * qty)
+                
+                # تجميع مبيعات المنتج
+                if p_name not in product_sales:
+                    product_sales[p_name] = 0
+                product_sales[p_name] += qty
 
         total_profit = total_revenue - total_cost
-        
-        # ترتيب المنتجات الأكثر مبيعاً
         top_products = sorted(product_sales.items(), key=lambda x: x[1], reverse=True)[:5]
         
         return {
