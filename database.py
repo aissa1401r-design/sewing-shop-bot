@@ -200,23 +200,25 @@ def get_sales_statistics():
         
         # 3. جلب المنتجات لمعرفة سعر التكلفة
         products = supabase.table("products").select("id, cost_price").execute().data
-        cost_dict = {p['id']: p.get('cost_price', 0) for p in products}
+        # تحويل سعر التكلفة إلى float لتجنب أخطاء النوع
+        cost_dict = {p['id']: float(p.get('cost_price') or 0) for p in products}
         
-        total_revenue = 0
-        total_cost = 0
+        total_revenue = 0.0
+        total_cost = 0.0
         total_orders = len(orders)
         completed_orders = sum(1 for o in orders if o.get('status') in ['مكتمل', 'مدفوع'])        
         product_sales = {}
         
         for item in order_items:
             order_id = item['order_id']
-            # نتحقق من حالة الطلب (نحسب فقط الطلبات غير الملغية)
             parent_order = next((o for o in orders if o['id'] == order_id), None)
-            if not parent_order and parent_order.get('status') != 'مدفوع':
+            
+            # ✅ الإصلاح: تجاهل الطلب إذا لم يكن موجوداً أو لم يكن مدفوعاً
+            if not parent_order or parent_order.get('status') != 'مدفوع':
                 continue
                 
-            price = float(item.get('price', 0))
-            qty = int(item.get('quantity', 1))
+            price = float(item.get('price') or 0)
+            qty = int(item.get('quantity') or 1)
             product_id = item.get('product_id')
             
             # حساب الإيرادات
