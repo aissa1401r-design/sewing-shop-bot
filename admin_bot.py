@@ -581,13 +581,26 @@ async def list_orders(update: Update, context: ContextTypes.DEFAULT_TYPE, page=0
     elif status == "مدفوع": status_emoji = "💰"
     elif status == "ملغي": status_emoji = "❌"
 
+    # ✅ جلب الإجمالي (من total_price أو من order_items إذا كان غير موجود)
+    total_price = order.get('total_price')
+    if not total_price:
+        try:
+            from database import supabase
+            items = supabase.table("order_items").select("price, quantity").eq("order_id", order['id']).execute().data
+            if items:
+                total_price = sum(item['price'] * item['quantity'] for item in items)
+            else:
+                total_price = order.get('product_price', 'غير محدد')
+        except:
+            total_price = order.get('product_price', 'غير محدد')
+
     text = (
         f"🆔 <b>رقم الطلب:</b> <code>{order.get('order_code', 'غير متوفر')}</code>\n"
         f"🛍️ <b>المنتج:</b> {order.get('product_name') or order.get('product', 'غير معروف')}\n"
         f"👤 <b>الزبونة:</b> {order.get('customer_name') or order.get('name', 'غير معروف')}\n"
         f"📞 <b>الهاتف:</b> {order.get('customer_phone') or order.get('phone', 'غير معروف')}\n"
         f"📍 <b>العنوان:</b> {order.get('customer_address') or order.get('address', 'غير معروف')}\n"
-        f"💰 <b>الإجمالي:</b> {order.get('total_price', order.get('product_price', 'غير محدد'))} دج\n"
+        f"💰 <b>الإجمالي:</b> {total_price} دج\n"
         f"📊 <b>الحالة:</b> {status_emoji} {status}\n\n"
         f"<i>الطلب {page+1} من {len(orders)}</i>"
     )
@@ -609,7 +622,12 @@ async def list_orders(update: Update, context: ContextTypes.DEFAULT_TYPE, page=0
         status_keyboard.append([
             InlineKeyboardButton("💰 مدفوع", callback_data=f"ord_status_مدفوع_{order['id']}_{page}")
         ])
-    # (إذا كانت الحالة "مدفوع" أو "ملغي"، لا نضيف أي أزرار تغيير حالة)
+    elif status == "ملغي":
+        # ✅ إذا كان الطلب ملغياً، نعطي فرصة للتراجع
+        status_keyboard.append([
+            InlineKeyboardButton("🔄 إعادة فتح الطلب", callback_data=f"ord_status_قيد المراجعة_{order['id']}_{page}")
+        ])
+    # (إذا كانت الحالة "مدفوع" لا نضيف أي أزرار تغيير حالة)
 
     # أزرار التنقل بين الطلبات
     nav_row = []

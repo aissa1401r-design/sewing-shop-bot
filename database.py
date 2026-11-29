@@ -205,15 +205,14 @@ def get_sales_statistics():
         total_revenue = 0
         total_cost = 0
         total_orders = len(orders)
-        completed_orders = sum(1 for o in orders if o.get('status') == 'مكتمل')
-        
+        completed_orders = sum(1 for o in orders if o.get('status') in ['مكتمل', 'مدفوع'])        
         product_sales = {}
         
         for item in order_items:
             order_id = item['order_id']
             # نتحقق من حالة الطلب (نحسب فقط الطلبات غير الملغية)
             parent_order = next((o for o in orders if o['id'] == order_id), None)
-            if parent_order and parent_order.get('status') == 'ملغي':
+            if not parent_order and parent_order.get('status') != 'مدفوع':
                 continue
                 
             price = float(item.get('price', 0))
