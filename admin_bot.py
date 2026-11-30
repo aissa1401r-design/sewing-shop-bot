@@ -305,9 +305,15 @@ async def get_desc(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await update.message.reply_text(f"⚠️ تم رفع {len(photo_urls)} من {len(product.get('photos', []))} صورة.")
 
     context.user_data['preview_product'] = {
-        'name': product['name'], 'price': product['price'], 'category': product['category'],
-        'description': product['description'], 'attributes': product.get('attributes', {}),
-        'photo': photo_urls[0], 'photos': photo_urls, 'original_photos': product.get('photos', [])
+        'name': product['name'], 
+        'price': product['price'], 
+        'cost_price': product.get('cost_price', 0),  # ✅ إضافة سعر التكلفة
+        'category': product['category'],
+        'description': product['description'], 
+        'attributes': product.get('attributes', {}),
+        'photo': photo_urls[0], 
+        'photos': photo_urls, 
+        'original_photos': product.get('photos', [])
     }
     
     caption, _ = build_caption(product['name'], product['price'], product.get('attributes', {}), product['description'], product_id=0, is_preview=True)

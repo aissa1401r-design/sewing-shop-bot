@@ -188,18 +188,19 @@ def save_order_with_items(customer_info, cart_items, total_price):
         return None
 
 def get_sales_statistics():
-    """حساب إحصائيات المبيعات والأرباح (نسخة مرنة)"""
+    """حساب إحصائيات المبيعات والأرباح (نسخة شاملة للطلبات القديمة والجديدة)"""
     try:
-        # 1. جلب جميع الطلبات وعناصرها والمنتجات
+        # 1. جلب البيانات
         orders = supabase.table("orders").select("*").execute().data
         order_items = supabase.table("order_items").select("*").execute().data
-        products = supabase.table("products").select("id, cost_price").execute().data
+        products = supabase.table("products").select("id, name, cost_price").execute().data
         
         if not orders:
             return None
             
-        # تحويل سعر التكلفة إلى float
-        cost_dict = {p['id']: float(p.get('cost_price') or 0) for p in products}
+        # إنشاء قاموس للتكلفة
+        cost_by_id = {p['id']: float(p.get('cost_price') or 0) for p in products}
+        cost_by_name = {p['name']: float(p.get('cost_price') or 0) for p in products}
         
         total_revenue = 0.0
         total_cost = 0.0
@@ -208,33 +209,45 @@ def get_sales_statistics():
         product_sales = {}
         
         for order in orders:
-            # نعتبر الطلب مكتملاً إذا كانت حالته مدفوع أو مكتمل
             if order.get('status') not in ['مدفوع', 'مكتمل']:
                 continue
                 
-            # 1. حساب الإيرادات (من total_price أو من order_items)
-            order_revenue = float(order.get('total_price') or 0)
-            if order_revenue == 0:
-                # إذا كان total_price فارغاً، نجمعه من order_items
-                items = [i for i in order_items if i['order_id'] == order['id']]
-                order_revenue = sum(float(i.get('price') or 0) * int(i.get('quantity') or 1) for i in items)
-            total_revenue += order_revenue
+            # 1. حساب الإيرادات (من total_price أو من السعر المحفوظ)
+            order_revenue = float(order.get('total_price') or order.get('product_price') or 0)
             
-            # 2. حساب التكلفة
+            # 2. البحث عن عناصر الطلب في order_items (للطلبات الجديدة)
             items = [i for i in order_items if i['order_id'] == order['id']]
-            for item in items:
-                qty = int(item.get('quantity') or 1)
-                product_id = item.get('product_id')
-                p_name = item.get('product_name', 'غير معروف')
+            
+            if items:
+                # ✅ الطلبات الجديدة (التي تحتوي على سلة)
+                if order_revenue == 0:
+                    order_revenue = sum(float(i.get('price') or 0) * int(i.get('quantity') or 1) for i in items)
                 
-                # إضافة التكلفة
-                if product_id and product_id in cost_dict:
-                    total_cost += (cost_dict[product_id] * qty)
+                for item in items:
+                    qty = int(item.get('quantity') or 1)
+                    p_id = item.get('product_id')
+                    p_name = item.get('product_name', 'غير معروف')
+                    
+                    cost = cost_by_id.get(p_id) or cost_by_name.get(p_name) or 0.0
+                    total_cost += (cost * qty)
+                    
+                    product_sales[p_name] = product_sales.get(p_name, 0) + qty
+            else:
+                # ✅ الطلبات القديمة (التي لا تحتوي على سلة، تعتمد على حقل product في orders)
+                p_name = order.get('product', 'غير معروف')
+                p_id = order.get('product_id') # إذا كان موجوداً
                 
-                # تجميع مبيعات المنتج
-                if p_name not in product_sales:
-                    product_sales[p_name] = 0
-                product_sales[p_name] += qty
+                # محاولة جلب التكلفة
+                cost = 0.0
+                if p_id and p_id in cost_by_id:
+                    cost = cost_by_id[p_id]
+                elif p_name in cost_by_name:
+                    cost = cost_by_name[p_name]
+                
+                total_cost += cost
+                product_sales[p_name] = product_sales.get(p_name, 0) + 1
+                
+            total_revenue += order_revenue
 
         total_profit = total_revenue - total_cost
         top_products = sorted(product_sales.items(), key=lambda x: x[1], reverse=True)[:5]
