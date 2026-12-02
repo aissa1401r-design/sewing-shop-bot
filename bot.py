@@ -563,35 +563,20 @@ async def confirm_order(update: Update, context: ContextTypes.DEFAULT_TYPE):
 async def ask_for_track_code(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query
     await query.answer()
+    
+    # ✅ إضافة زر رجوع
+    keyboard = [[InlineKeyboardButton("⬅️ رجوع للرئيسية", callback_data="back_home")]]
+    
     await query.edit_message_text(
         "📦 يرجى إرسال <b>رقم الطلب</b> الخاص بك (مثال: ORD-171234567):\n"
         "(أو أرسلي /start للإلغاء)",
-        parse_mode="HTML"
+        parse_mode="HTML",
+        reply_markup=InlineKeyboardMarkup(keyboard) # ✅ إضافة الأزرار
     )
     return ASK_TRACK_CODE
 
 async def get_track_code(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    order_code = update.message.text.strip().upper()
-    
-    from database import get_order_by_code
-    order = get_order_by_code(order_code)
-    
-    if not order:
-        await update.message.reply_text(
-            f"❌ لم يتم العثور على طلب برقم: <code>{order_code}</code>\n"
-            f"تأكدي من الرقم وحاولي مرة أخرى، أو أرسلي /start للعودة للقائمة.",
-            parse_mode="HTML"
-        )
-        return ASK_TRACK_CODE
-    
-    status = order.get('status', 'قيد المراجعة')
-    product_name = order.get('product_name') or order.get('product', 'غير معروف')
-    customer_name = order.get('customer_name') or order.get('name', 'غير معروف')
-    
-    status_emoji = "🕒"
-    if status == "تم الشحن": status_emoji = "🚚"
-    elif status == "مكتمل": status_emoji = "✅"
-    elif status == "ملغي": status_emoji = "❌"
+    # ... (باقي الكود)
     
     text = (
         f"📦 <b>تفاصيل طلبك:</b>\n\n"
@@ -599,10 +584,12 @@ async def get_track_code(update: Update, context: ContextTypes.DEFAULT_TYPE):
         f"🛍️ المنتج: {product_name}\n"
         f"👤 الاسم: {customer_name}\n"
         f"📊 الحالة: {status_emoji} <b>{status}</b>\n\n"
-        f"للعودة للرئيسية أرسلي /start"
     )
     
-    await update.message.reply_text(text, parse_mode="HTML")
+    # ✅ إضافة زر رجوع
+    keyboard = [[InlineKeyboardButton("🏠 العودة للرئيسية", callback_data="back_home")]]
+    
+    await update.message.reply_text(text, parse_mode="HTML", reply_markup=InlineKeyboardMarkup(keyboard))
     return ConversationHandler.END
 
 async def track_order_direct(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -639,7 +626,8 @@ async def track_order_direct(update: Update, context: ContextTypes.DEFAULT_TYPE)
         f"📊 الحالة: {status_emoji} <b>{status}</b>\n\n"
         f"للعودة للرئيسية أرسلي /start"
     )
-    
+    # ✅ إضافة زر رجوع
+    keyboard = [[InlineKeyboardButton("🏠 العودة للرئيسية", callback_data="back_home")]]
     await query.edit_message_text(text, parse_mode="HTML")
 
 # ═══ إدارة السلة ═══

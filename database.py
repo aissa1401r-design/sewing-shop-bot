@@ -11,12 +11,19 @@ url: str = os.getenv("SUPABASE_URL")
 key: str = os.getenv("SUPABASE_KEY")
 supabase: Client = create_client(url, key)
 
-def load_products():
+def load_products(include_hidden=False):
     """تحميل المنتجات من Supabase"""
-    response = supabase.table("products").select("*").execute()
-    # تحويل البيانات لتشبه الهيكل القديم (لأن الألوان والمقاسات في JSONB)
-    return response.data
-
+    try:
+        query = supabase.table("products").select("*")
+        # ✅ إذا لم نطلب إظهار المخفي، نجلب النشط فقط
+        if not include_hidden:
+            query = query.eq("is_active", True)
+        response = query.execute()
+        return response.data
+    except Exception as e:
+        print(f"⚠️ فشل جلب المنتجات: {e}")
+        return []
+        
 def save_product(product_data):
     """حفظ منتج جديد"""
     # إزالة الحقول الفارغة لتجنب أخطاء Supabase

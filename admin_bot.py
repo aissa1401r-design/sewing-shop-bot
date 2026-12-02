@@ -166,6 +166,7 @@ async def start_admin(update: Update, context: ContextTypes.DEFAULT_TYPE):
         [KeyboardButton("➕ إضافة منتج")],
         [KeyboardButton("📦 عرض المنتجات"), KeyboardButton("🔍 بحث عن منتج")],
         [KeyboardButton("📊 الإحصائيات")],
+        [KeyboardButton("🚫 المنتجات المخفية")],
         [KeyboardButton("📈 تقارير المبيعات")],
         [KeyboardButton("🗑️ حذف منتج"), KeyboardButton("✏️ تعديل منتج")],
         [KeyboardButton("🖼️ إضافة صور"), KeyboardButton("📦 الطلبات")]
@@ -185,6 +186,8 @@ async def handle_admin_buttons(update: Update, context: ContextTypes.DEFAULT_TYP
     elif text == "📊 الإحصائيات": await stats(update, context)
     elif text == "📦 الطلبات": await list_orders(update, context)
     elif text == "📈 تقارير المبيعات": await show_sales_report(update, context)
+    elif text == "🚫 المنتجات المخفية":
+        await show_hidden_products(update, context)
     else: await update.message.reply_text("⚠️ الرجاء اختيار زر من القائمة.")
 
 
@@ -438,14 +441,19 @@ async def cancel(update: Update, context: ContextTypes.DEFAULT_TYPE):
 async def list_products(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not is_admin(update.effective_user.id):
         await deny_non_admin(update); return
-    try: products = load_products()
+    try: products = load_products(include_hidden=True)
     except Exception as e:
         await update.message.reply_text(f"⚠️ فشل جلب المنتجات: {e}"); return
     if not products:
         await update.message.reply_text("📭 لا توجد منتجات حالياً."); return
     text = "📦 <b>قائمة المنتجات:</b>\n\n"
     for p in products:
-        text += f"🆔 <b>ID: {p['id']}</b> | {p['name']}\n   💰 السعر: {p['price']} دج | القسم: {ARABIC_CATEGORIES.get(p.get('category'), p.get('category'))}\n\n"
+        cat_id = p.get("category", "")
+        cat_name = ARABIC_CATEGORIES.get(cat_id, cat_id)
+        status = "🚫 مخفي" if p.get('is_active') is False else "✅ ظاهر"
+        
+        text += f"🆔 <b>ID: {p['id']}</b> | {p['name']} | {status}\n"
+        text += f"   💰 السعر: {p['price']} دج | القسم: {cat_name}\n\n"
     await update.message.reply_text(text, parse_mode="HTML")
 
 
@@ -814,7 +822,11 @@ async def search_execute(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await update.message.reply_text(f"📭 لا توجد منتجات تطابق '{query_text}'."); return ASK_SEARCH_QUERY
     await update.message.reply_text(f"🔍 تم العثور على {len(results)} منتج.")
     for p in results:
-        keyboard = [[InlineKeyboardButton("✏️ تعديل", callback_data=f"quick_edit_{p['id']}"), InlineKeyboardButton("🗑️ حذف", callback_data=f"quick_delete_{p['id']}")]]
+        keyboard = [[
+            InlineKeyboardButton("✏️ تعديل", callback_data=f"quick_edit_{p['id']}"),
+            InlineKeyboardButton("🚫 إخفاء", callback_data=f"quick_hide_{p['id']}"),
+            InlineKeyboardButton("🗑️ حذف", callback_data=f"quick_delete_{p['id']}")
+        ]]
         caption = f"🆔 <b>ID: {p['id']}</b> | {p['name']}\n💰 السعر: {p['price']} دج"
         if p.get('photo'): await update.message.reply_photo(photo=p['photo'], caption=caption, parse_mode="HTML", reply_markup=InlineKeyboardMarkup(keyboard))
         else: await update.message.reply_text(caption, parse_mode="HTML", reply_markup=InlineKeyboardMarkup(keyboard))
@@ -836,8 +848,51 @@ async def handle_quick_actions(update: Update, context: ContextTypes.DEFAULT_TYP
         keyboard = [[InlineKeyboardButton("✅ نعم", callback_data="confirm_delete_yes")], [InlineKeyboardButton("❌ إلغاء", callback_data="confirm_delete_no")]]
         await query.message.reply_text(f"⚠️ حذف <b>{name}</b> (ID: {p_id})؟", parse_mode="HTML", reply_markup=InlineKeyboardMarkup(keyboard))
         return ConversationHandler.END
-
-
+    elif "quick_hide" in query.data:
+        from database import supabase
+        p_id = int(query.data.split("_")[-1])
+        
+        products = load_products(include_hidden=True)
+        p = next((item for item in products if item["id"] == p_id), None)
+        
+        if p:
+            new_status = not p.get('is_active', True)
+            supabase.table("products").update({"is_active": new_status}).eq("id", p_id).execute()
+            
+            status_text = "إخفاء" if new_status else "إظهار"
+            await query.answer(f"✅ تم {status_text} المنتج!")
+            
+            # ✅ تحديث الأزرار في نفس الرسالة
+            new_button_text = "👁️ إظهار" if new_status else "🚫 إخفاء"
+            
+            keyboard = [[
+                InlineKeyboardButton("✏️ تعديل", callback_data=f"quick_edit_{p_id}"),
+                InlineKeyboardButton(new_button_text, callback_data=f"quick_hide_{p_id}"),
+                InlineKeyboardButton("🗑️ حذف", callback_data=f"quick_delete_{p_id}")
+            ]]
+            
+            try:
+                # إذا كانت الرسالة تحتوي على صورة، نعدل الكابشن فقط
+                if query.message.photo:
+                    await query.edit_message_caption(
+                        caption=f"🆔 <b>ID: {p_id}</b> | {p['name']}\n💰 السعر: {p['price']} دج\n\n📊 الحالة: {'🚫 مخفي' if new_status else '✅ ظاهر'}",
+                        parse_mode="HTML",
+                        reply_markup=InlineKeyboardMarkup(keyboard)
+                    )
+                else:
+                    await query.edit_message_text(
+                        f"🆔 <b>ID: {p_id}</b> | {p['name']}\n💰 السعر: {p['price']} دج\n\n📊 الحالة: {'🚫 مخفي' if new_status else '✅ ظاهر'}",
+                        parse_mode="HTML",
+                        reply_markup=InlineKeyboardMarkup(keyboard)
+                    )
+            except Exception as e:
+                # إذا فشل التعديل، نرسل رسالة جديدة
+                await query.message.reply_text(
+                    f"✅ تم {status_text} المنتج (ID: {p_id}).",
+                    reply_markup=InlineKeyboardMarkup(keyboard)
+                )
+        return ConversationHandler.END
+        
 # ═══ المعالجات الخاصة ═══
 async def timeout_cleanup(update: Update, context: ContextTypes.DEFAULT_TYPE):
     product = context.user_data.get('preview_product')
@@ -899,6 +954,24 @@ async def get_cost_price(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text("📝 أضيفي وصفاً قصيراً للمنتج:")
     return ASK_DESC
 
+async def show_hidden_products(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not is_admin(update.effective_user.id):
+        await deny_non_admin(update)
+        return
+        
+    products = load_products(include_hidden=True)
+    hidden = [p for p in products if p.get('is_active') is False]
+    
+    if not hidden:
+        await update.message.reply_text("✨ لا توجد منتجات مخفية حالياً.")
+        return
+        
+    text = "🚫 <b>المنتجات المخفية:</b>\n\n"
+    for p in hidden:
+        text += f"🆔 <b>ID: {p['id']}</b> | {p['name']}\n"
+        
+    await update.message.reply_text(text, parse_mode="HTML")
+    await update.message.reply_text("💡 للبحث عن منتج وإظهاره، استخدمي زر 'بحث عن منتج'.")
 # ═══ Main ═══
 def main():
     token = load_token()
@@ -952,10 +1025,10 @@ def main():
         fallbacks=[CommandHandler("cancel", cancel)], conversation_timeout=600, per_message=False
     ))
 
-    # معالجات الطلبات
-    app.add_handler(CallbackQueryHandler(handle_album_choice, pattern="^album_"))
-    app.add_handler(CallbackQueryHandler(change_order_status, pattern="^ord_status_"))
-    app.add_handler(CallbackQueryHandler(navigate_orders, pattern="^ord_page_"))
+    app.add_handler(CommandHandler("hidden", show_hidden_products))
+    
+    # الأزرار الثابتة
+    app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_admin_buttons))
 
     # الأوامر العادية
     app.add_handler(CommandHandler("start", start_admin))
@@ -963,9 +1036,19 @@ def main():
     app.add_handler(CommandHandler("stats", stats))
     app.add_handler(CommandHandler("cancel", cancel))
     app.add_handler(CommandHandler("orders", list_orders))
-    
-    # الأزرار الثابتة
-    app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_admin_buttons))
+
+    # 5. البحث
+    app.add_handler(ConversationHandler(
+        entry_points=[CommandHandler("search", search_start), MessageHandler(filters.Regex("^🔍 بحث عن منتج$"), search_start)],
+        states={ASK_SEARCH_QUERY: [MessageHandler(filters.TEXT & ~filters.COMMAND, search_execute), CallbackQueryHandler(handle_quick_actions, pattern="^quick_")]},
+        fallbacks=[CommandHandler("cancel", cancel)], conversation_timeout=600, per_message=False
+    ))
+
+    # معالجات الطلبات
+    app.add_handler(CallbackQueryHandler(handle_album_choice, pattern="^album_"))
+    app.add_handler(CallbackQueryHandler(change_order_status, pattern="^ord_status_"))
+    app.add_handler(CallbackQueryHandler(navigate_orders, pattern="^ord_page_"))
+
 
     is_render = os.environ.get("RENDER") is not None
     webhook_url = os.environ.get("WEBHOOK_URL")
