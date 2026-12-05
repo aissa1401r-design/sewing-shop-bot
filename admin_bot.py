@@ -261,17 +261,20 @@ async def download_and_upload_image(context, file_id, retries=3):
     """تنزيل صورة من تلغرام وضغطها ورفعها إلى Supabase. يرمي استثناء عند الفشل"""
     last_error = None
     for attempt in range(1, retries + 1):
+        stage = "تنزيل الصورة من تلغرام"
         try:
             tg_file = await context.bot.get_file(file_id)
             data = bytes(await tg_file.download_as_bytearray())
+            stage = "ضغط الصورة"
             compressed = await run_db(compress_image, data, 800, 85)
+            stage = "رفع الصورة إلى Supabase"
             url = await run_db(upload_image_to_supabase, compressed, f"product_{uuid.uuid4().hex[:10]}.jpg")
             if url:
                 return url
-            last_error = "لم يُرجع الرفع رابطاً"
+            last_error = "لم يُرجع الرفع رابطاً (راجع رسالة فشل الرفع أعلاه)"
         except Exception as e:
             last_error = e
-        logger.warning("محاولة %s/%s فشلت لرفع الصورة: %s", attempt, retries, last_error)
+        logger.warning("محاولة %s/%s فشلت (المرحلة: %s): %r", attempt, retries, stage, last_error)
         if attempt < retries:
             await asyncio.sleep(2)
     raise RuntimeError(f"فشل رفع الصورة بعد {retries} محاولات: {last_error}")
@@ -1134,12 +1137,14 @@ async def render_orders(update: Update, context: ContextTypes.DEFAULT_TYPE, flt=
     status = order.get("status") or "قيد المراجعة"
     line, total = await run_db(get_order_summary, order)
 
+    note_line = f"📝 <b>ملاحظات الزبونة:</b> {esc(order['customer_note'])}\n" if order.get("customer_note") else ""
     text = (
         f"🆔 <b>رقم الطلب:</b> <code>{esc(order.get('order_code', 'غير متوفر'))}</code>\n"
         f"🛍️ <b>المنتجات:</b> {esc(line)}\n"
         f"👤 <b>الزبونة:</b> {esc(order.get('customer_name') or order.get('name') or 'غير معروف')}\n"
         f"📞 <b>الهاتف:</b> {esc(order.get('customer_phone') or order.get('phone') or 'غير معروف')}\n"
         f"📍 <b>العنوان:</b> {esc(order.get('customer_address') or order.get('address') or 'غير معروف')}\n"
+        f"{note_line}"
         f"💰 <b>الإجمالي:</b> {esc(total)} دج\n"
         f"📊 <b>الحالة:</b> {STATUS_EMOJI.get(status, '🕒')} {esc(status)}\n\n"
         f"<i>الطلب {page + 1} من {len(orders)}</i>"
@@ -1239,7 +1244,7 @@ def timeout_state():
     return {ConversationHandler.TIMEOUT: [TypeHandler(Update, timeout_cleanup)]}
 
 
-def main():
+def build_app(webhook_mode: bool = False) -> Application:
     token = os.getenv("ADMIN_BOT_TOKEN")
     if not token:
         raise ValueError("⚠️ ADMIN_BOT_TOKEN غير موجود في متغيرات البيئة")
@@ -1252,7 +1257,10 @@ def main():
 
     request = HTTPXRequest(connect_timeout=60.0, read_timeout=60.0, write_timeout=60.0,
                            pool_timeout=60.0, media_write_timeout=120.0)
-    app = Application.builder().token(token).request(request).get_updates_request(request).build()
+    builder = Application.builder().token(token).request(request)
+    # في main_all (webhook_mode=True) يسلّم الخادم الخارجي التحديثات، فلا حاجة لـ Updater
+    builder = builder.updater(None) if webhook_mode else builder.get_updates_request(request)
+    app = builder.build()
     app.add_error_handler(error_handler)
 
     # 1. إضافة منتج
@@ -1353,6 +1361,12 @@ def main():
 
     # 8. الأزرار الثابتة (آخر معالج نصي)
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_admin_buttons))
+
+    return app
+
+
+def main():
+    app = build_app()
 
     if os.environ.get("RENDER") and os.environ.get("WEBHOOK_URL"):
         port = int(os.environ.get("PORT", 8080))

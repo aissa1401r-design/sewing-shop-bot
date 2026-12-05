@@ -33,7 +33,7 @@ logging.basicConfig(format="%(asctime)s %(levelname)s %(name)s: %(message)s", le
 logger = logging.getLogger("customer_bot")
 
 # ═══ الحالات ═══
-ASK_NAME, ASK_PHONE, ASK_ADDRESS, CONFIRM, ASK_DYNAMIC_ATTR, ASK_TRACK_CODE = range(6)
+ASK_NAME, ASK_PHONE, ASK_ADDRESS, CONFIRM, ASK_DYNAMIC_ATTR, ASK_TRACK_CODE, ASK_NOTE = range(7)
 
 # ═══ الثوابت ═══
 CHANNEL_URL = os.getenv("CHANNEL_URL", "https://t.me/+Oxpv5bHOJFBlZmE0")
@@ -41,6 +41,7 @@ CONTACT_BOT_URL = os.getenv("CONTACT_BOT_URL", "https://t.me/alfadail_support_bo
 
 MAX_QTY = 10          # أقصى كمية للمنتج الواحد في السلة
 MAX_CART_ITEMS = 20   # أقصى عدد منتجات مختلفة في السلة
+MAX_NOTE_LEN = 500    # أقصى طول لملاحظات الزبونة على الطلب
 
 CATEGORIES = {
     "jalabib": "👗 جلابيب", "accessories": "💍 أكسسوارات",
@@ -530,8 +531,10 @@ def build_summary(order) -> str:
         f"👤 الاسم: {esc(order['name'])}",
         f"📞 الهاتف: {esc(order['phone'])}",
         f"📍 العنوان: {esc(order['address'])}",
-        "\nهل تؤكدين الطلب؟",
     ]
+    if order.get("note"):
+        lines.append(f"📝 ملاحظاتكِ: {esc(order['note'])}")
+    lines.append("\nهل تؤكدين الطلب؟")
     return "\n".join(lines)
 
 
@@ -545,11 +548,55 @@ async def get_address(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return ASK_ADDRESS
     order["address"] = address
 
-    kb = Markup([
+    sent = await update.message.reply_text(
+        "📝 هل لديكِ <b>تفاصيل أو ملاحظات</b> على طلبكِ؟\n"
+        "(مثال: لون مختلف، تعديل في القياس، وقت مناسب للتوصيل)\n\n"
+        "اكتبيها الآن، أو اضغطي «تخطي».",
+        parse_mode="HTML",
+        reply_markup=Markup([[Btn("⏭️ تخطي", callback_data="note_skip")]]),
+    )
+    order["note_prompt_id"] = sent.message_id
+    return ASK_NOTE
+
+
+def confirm_keyboard():
+    return Markup([
         [Btn("✅ نعم، تأكيد", callback_data="confirm_yes")],
         [Btn("❌ إلغاء", callback_data="confirm_no")],
     ])
-    await update.message.reply_text(build_summary(order), parse_mode="HTML", reply_markup=kb)
+
+
+async def get_note(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    order = context.user_data.get("order")
+    if not order:
+        return await session_expired(update)
+    note = update.message.text.strip()
+    if len(note) > MAX_NOTE_LEN:
+        await update.message.reply_text(f"⚠️ الملاحظات طويلة. اختصريها في حدود {MAX_NOTE_LEN} حرف.")
+        return ASK_NOTE
+    order["note"] = note
+
+    prompt_id = order.pop("note_prompt_id", None)
+    if prompt_id:  # نزيل زر «تخطي» من رسالة السؤال
+        try:
+            await context.bot.edit_message_reply_markup(
+                chat_id=update.effective_chat.id, message_id=prompt_id, reply_markup=None)
+        except BadRequest:
+            pass
+    await update.message.reply_text(build_summary(order), parse_mode="HTML", reply_markup=confirm_keyboard())
+    return CONFIRM
+
+
+async def skip_note(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    query = update.callback_query
+    await query.answer()
+    order = context.user_data.get("order")
+    if not order:
+        await show_text(query, "⌛ انتهت جلسة الطلب. ابدئي من جديد.", home_markup())
+        return ConversationHandler.END
+    order["note"] = ""
+    order.pop("note_prompt_id", None)
+    await show_text(query, build_summary(order), confirm_keyboard())
     return CONFIRM
 
 
@@ -573,17 +620,20 @@ async def confirm_order(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     if order["mode"] == "cart":
         info = {"id": user.id, "name": order["name"], "phone": order["phone"],
-                "address": order["address"], "username": username}
+                "address": order["address"], "username": username, "note": order.get("note", "")}
         saved = await run_db(save_order_with_items, info, order["cart"], order["total"])
     else:
         opts = order["options"]
-        saved = await run_db(save_order, {
+        data = {
             "product": order["product"], "product_id": order["product_id"],
             "color": opts.get("colors", ""), "size": opts.get("sizes", ""), "volume": opts.get("volume", ""),
             "customer_name": order["name"], "customer_phone": order["phone"],
             "customer_address": order["address"], "customer_username": username,
             "customer_id": user.id, "total_price": order["price"],
-        })
+        }
+        if order.get("note"):
+            data["customer_note"] = order["note"]
+        saved = await run_db(save_order, data)
 
     if not saved:
         context.user_data["order"] = order  # نسمح بإعادة المحاولة
@@ -616,6 +666,8 @@ async def confirm_order(update: Update, context: ContextTypes.DEFAULT_TYPE):
         f"👤 الاسم: {esc(order['name'])}\n📞 الهاتف: {esc(order['phone'])}\n"
         f"📍 العنوان: {esc(order['address'])}\n🆔 حساب الزبونة: @{esc(username)}"
     )
+    if order.get("note"):
+        admin_text += f"\n\n📝 <b>ملاحظات الزبونة:</b>\n{esc(order['note'])}"
     await notify_admins(context, admin_text)
     return ConversationHandler.END
 
@@ -708,7 +760,7 @@ async def error_handler(update: object, context: ContextTypes.DEFAULT_TYPE) -> N
 # ═══════════════════════════════════════════
 # التشغيل
 # ═══════════════════════════════════════════
-def main():
+def build_app(webhook_mode: bool = False) -> Application:
     token = os.getenv("BOT_TOKEN")
     if not token:
         raise ValueError("⚠️ BOT_TOKEN غير موجود في متغيرات البيئة")
@@ -716,7 +768,10 @@ def main():
         logger.warning("ADMIN_CHAT_ID غير معيّن، لن تصل إشعارات الطلبات!")
 
     request = HTTPXRequest(connect_timeout=30.0, read_timeout=30.0, write_timeout=30.0, pool_timeout=30.0)
-    app = Application.builder().token(token).request(request).get_updates_request(request).build()
+    builder = Application.builder().token(token).request(request)
+    # في main_all (webhook_mode=True) يسلّم الخادم الخارجي التحديثات، فلا حاجة لـ Updater
+    builder = builder.updater(None) if webhook_mode else builder.get_updates_request(request)
+    app = builder.build()
     app.add_error_handler(error_handler)
 
     order_conv = ConversationHandler(
@@ -730,6 +785,10 @@ def main():
             ASK_NAME: [MessageHandler(filters.TEXT & ~filters.COMMAND, get_name)],
             ASK_PHONE: [MessageHandler(filters.TEXT & ~filters.COMMAND, get_phone)],
             ASK_ADDRESS: [MessageHandler(filters.TEXT & ~filters.COMMAND, get_address)],
+            ASK_NOTE: [
+                CallbackQueryHandler(skip_note, pattern=r"^note_skip$"),
+                MessageHandler(filters.TEXT & ~filters.COMMAND, get_note),
+            ],
             CONFIRM: [CallbackQueryHandler(confirm_order, pattern=r"^confirm_(yes|no)$")],
             ASK_TRACK_CODE: [MessageHandler(filters.TEXT & ~filters.COMMAND, get_track_code)],
             ConversationHandler.TIMEOUT: [TypeHandler(Update, order_timeout)],
@@ -752,6 +811,12 @@ def main():
     app.add_handler(CallbackQueryHandler(remove_from_cart, pattern=r"^remove_from_cart_\d+$"))
     app.add_handler(CallbackQueryHandler(track_order_direct, pattern=r"^track_order_.+$"))
     app.add_handler(CallbackQueryHandler(button_handler))  # آخر معالج
+
+    return app
+
+
+def main():
+    app = build_app()
 
     if os.environ.get("RENDER") and os.environ.get("WEBHOOK_URL"):
         port = int(os.environ.get("PORT", 8080))
